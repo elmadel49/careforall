@@ -1,0 +1,59 @@
+version: '3.8'
+services:
+  gateway:
+    build: ./services/gateway
+    ports:
+      - "8080:8080"
+    depends_on:
+      - pledge
+      - payment
+      - totals
+
+  pledge:
+    build: ./services/pledge
+    environment:
+      - DATABASE_HOST=db
+      - DATABASE_USER=app
+      - DATABASE_PASSWORD=apppass
+      - DATABASE_NAME=careforall
+    depends_on:
+      - db
+
+  payment:
+    build: ./services/payment
+    environment:
+      - DATABASE_HOST=db
+      - DATABASE_USER=app
+      - DATABASE_PASSWORD=apppass
+      - DATABASE_NAME=careforall
+    depends_on:
+      - db
+
+  totals:
+    build: ./services/totals
+    ports:
+      - "4003:4003"
+    environment:
+      - DATABASE_HOST=db
+      - DATABASE_USER=app
+      - DATABASE_PASSWORD=apppass
+      - DATABASE_NAME=careforall
+    depends_on:
+      - db
+
+  outbox-worker:
+    build: ./workers/outbox
+    environment:
+      - DATABASE_HOST=db
+      - DATABASE_USER=app
+      - DATABASE_PASSWORD=apppass
+      - DATABASE_NAME=careforall
+      - EVENT_PUBLISH_URL=http://totals:4003/events
+    depends_on:
+      - db
+      - totals
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.40
+    ports:
+      - "16686:16686"

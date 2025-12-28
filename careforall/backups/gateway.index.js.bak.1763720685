@@ -1,0 +1,42 @@
+const express = require('express');
+const path = require('path');
+const { createProxyMiddleware } = require('http-proxy-middleware');
+
+const app = express();
+
+function mkProxy(target) {
+  return createProxyMiddleware({
+    target,
+    changeOrigin: true,
+    onProxyReq: (proxyReq, req, res) => {
+      try {
+        // Prefer header sent by client (any case). Use lowercase lookup.
+        const clientKey = req.headers['idempotency-key'] || req.headers['Idempotency-Key'] || req.headers['Idempotency-key'];
+        if (clientKey) {
+          proxyReq.setHeader('Idempotency-Key', clientKey);
+        } else {
+          // set an auto-generated key if missing
+          proxyReq.setHeader('Idempotency-Key', 'auto-' + Date.now());
+        }
+      } catch (e) {
+        // don't break proxy on header set errors
+        console.error('[gateway] onProxyReq error', e && e.message);
+      }
+    },
+    logLevel: 'warn'
+  });
+}
+
+// Serve static frontend
+app.use('/', express.static(path.join(__dirname, 'static')));
+
+// proxy mappings (use mkProxy so header forwarding happens)
+app.use('/api/pledges', mkProxy(process.env.PLEDGE_URL || 'http://pledge:4001'));
+app.use('/api/payments', mkProxy(process.env.PAYMENT_URL || 'http://payment:4002'));
+app.use('/api/campaigns', mkProxy(process.env.TOTALS_URL || 'http://totals:4003'));
+app.use('/admin', mkProxy(process.env.CAMPAIGN_URL || 'http://campaign:4004'));
+
+app.get('/health', (_req, res) => res.json({ ok: true }));
+
+const PORT = process.env.PORT || 8080;
+app.listen(PORT, () => console.log('gateway listening', PORT));

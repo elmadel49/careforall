@@ -1,0 +1,112 @@
+const express = require('express');
+const bodyParser = require('body-parser');
+const mysql = require('mysql2/promise');
+const { v4: uuidv4 } = require('uuid');
+
+const app = express();
+app.use(bodyParser.json());
+
+const {
+  DB_HOST = 'db',
+  DB_USER = 'app',
+  DB_PASSWORD = 'password',
+  DB_NAME = 'careforall'
+} = process.env;
+
+let pool;
+
+// INIT DB POOL
+(async function init() {
+  pool = mysql.createPool({
+    host: DB_HOST,
+    user: DB_USER,
+    password: DB_PASSWORD,
+    database: DB_NAME,
+    waitForConnections: true,
+    connectionLimit: 10
+  });
+  console.log('Pledge DB pool created...');
+})();
+
+// FIXED: middleware that ALWAYS ensures idempotency-key exists
+app.use((req, res, next) => {
+  let key =
+    req.get('Idempotency-Key') ||
+    req.headers['idempotency-key'] ||
+    req.body?.idempotency_key;
+
+  if (!key) {
+    key = "auto-" + Date.now();
+    req.headers['idempotency-key'] = key;
+  }
+
+  req.idempotencyKey = key;
+  next();
+});
+
+// CREATE PLEDGE
+app.post('/api/pledges', async (req, res) => {
+  try {
+    const { campaign_id, amount, currency = 'USD', user_id } = req.body;
+    if (!campaign_id || !amount) {
+      return res.status(400).json({ error: "Missing fields" });
+    }
+
+    const pledgeId = uuidv4();
+
+    // Insert pledge
+    await pool.query(
+      `INSERT INTO pledges (id, campaign_id, user_id, amount, currency,
+        status, external_payment_id, idempotency_key, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'CREATED', NULL, ?, NOW(), NOW())`,
+      [
+        pledgeId,
+        campaign_id,
+        user_id || null,
+        amount,
+        currency,
+        req.idempotencyKey
+      ]
+    );
+
+    // Insert outbox event
+    await pool.query(
+      `INSERT INTO outbox (aggregate_type, aggregate_id, event_type, payload,
+        published, retries)
+        VALUES ('pledge', ?, 'pledge_created', ?, 0, 0)`,
+      [pledgeId, JSON.stringify({ pledge_id: pledgeId, amount, campaign_id })]
+    );
+
+    res.status(201).json({
+      id: pledgeId,
+      campaign_id,
+      amount,
+      currency,
+      user_id,
+      status: "CREATED",
+      idempotency_key: req.idempotencyKey
+    });
+  } catch (err) {
+    console.error("Error creating pledge:", err);
+    res.status(500).json({ error: "internal" });
+  }
+});
+
+// GET PLEDGE
+app.get('/api/pledges/:id', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      "SELECT * FROM pledges WHERE id = ? LIMIT 1",
+      [req.params.id]
+    );
+    if (rows.length === 0)
+      return res.status(404).json({ error: "not found" });
+    res.json(rows[0]);
+  } catch (err) {
+    console.error("Error fetching pledge:", err);
+    res.status(500).json({ error: "internal" });
+  }
+});
+
+const PORT = process.env.PORT || 4001;
+app.listen(PORT, () => console.log(`Pledge service listening on ${PORT}`));

@@ -1,0 +1,51 @@
+const express = require('express');
+const bodyParser = require('body-parser');
+const { v4: uuidv4 } = require('uuid');
+const { createPoolFromEnv } = require('../common/db');
+
+const pool = createPoolFromEnv();
+const app = express();
+app.use(bodyParser.json());
+
+async function withTransaction(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const res = await fn(conn);
+    await conn.commit();
+    return res;
+  } catch(e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+app.get('/health', (_req, res) => res.json({ ok: true }));
+
+app.post('/api/pledges', async (req, res) => {
+  const { campaign_id, donor, amount } = req.body;
+  if (!campaign_id || !amount) return res.status(400).json({ error: 'invalid' });
+  const id = uuidv4();
+  try {
+    await withTransaction(async (conn) => {
+      await conn.execute('INSERT INTO pledges (id, campaign_id, donor_email, amount, status) VALUES (?, ?, ?, ?, ?)', [id, campaign_id, donor?.email || null, amount, 'PENDING']);
+      const payload = JSON.stringify({ pledge_id: id, campaign_id, donor, amount });
+      await conn.execute('INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload) VALUES (?, ?, ?, ?, ?)', [uuidv4(), 'pledge', id, 'pledge.created', payload]);
+    });
+    return res.status(201).json({ id, campaign_id, amount });
+  } catch (err) {
+    console.error('pledge error', err);
+    return res.status(500).json({ error: 'internal' });
+  }
+});
+
+app.get('/api/pledges/:id', async (req, res) => {
+  const [rows] = await pool.query('SELECT * FROM pledges WHERE id = ?', [req.params.id]);
+  if (!rows[0]) return res.status(404).json({ error: 'not_found' });
+  return res.json(rows[0]);
+});
+
+const PORT = process.env.PORT || 4001;
+app.listen(PORT, () => console.log('pledge service listening', PORT));

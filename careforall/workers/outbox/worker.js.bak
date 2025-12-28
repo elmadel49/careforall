@@ -1,0 +1,108 @@
+// workers/outbox/worker.js
+const mysql = require("mysql2/promise");
+const axios = require("axios");
+const { setTimeout } = require("timers/promises");
+
+const {
+  DB_HOST = "db",
+  DB_USER = "app",
+  DB_PASSWORD = "password",
+  DB_NAME = "careforall",
+  TOTALS_URL = "http://totals:4003",
+} = process.env;
+let pool;
+(async () => {
+  pool = mysql.createPool({
+    host: DB_HOST,
+    user: DB_USER,
+    password: DB_PASSWORD,
+    database: DB_NAME,
+    waitForConnections: true,
+    connectionLimit: 5,
+  });
+  console.log("Outbox worker DB pool created...");
+})();
+
+function safeParsePayload(raw) {
+  if (typeof raw === "object" && raw !== null) return raw;
+  if (typeof raw !== "string") return raw;
+  raw = raw.trim();
+  if (raw.startsWith("{") || raw.startsWith("[")) {
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      /* fallthrough */
+    }
+  }
+  return { _raw_payload: raw };
+}
+
+async function processBatch() {
+  const conn = await pool.getConnection();
+  try {
+    // transaction + FOR UPDATE to avoid races
+    await conn.beginTransaction();
+    // Only fetch PledgeStatusChanged events for Totals service
+    const [rows] = await conn.query(
+      "SELECT * FROM outbox WHERE processed = 0 AND event_type = 'PledgeStatusChanged' ORDER BY id ASC LIMIT 10 FOR UPDATE"
+    );
+
+    for (const row of rows) {
+      try {
+        const payload = safeParsePayload(row.payload);
+        // POST event to totals
+        await axios.post(
+          `${TOTALS_URL}/internal/events`,
+          { event_type: row.event_type, payload },
+          { timeout: 5000 }
+        );
+
+        // mark delivered
+        await conn.query(
+          "UPDATE outbox SET processed = 1, processed_at = NOW() WHERE id = ?",
+          [row.id]
+        );
+        console.log("Delivered outbox", row.id, row.event_type);
+      } catch (err) {
+        // increment attempts and store last_error
+        const errMsg = String(err && err.message ? err.message : err);
+        console.error("Delivery error for outbox", row.id, errMsg);
+
+        // if attempts exceed threshold, mark processed to avoid infinite retries (demo-safe)
+        const attempts = (row.attempts || 0) + 1;
+        if (attempts >= 10) {
+          await conn.query(
+            "UPDATE outbox SET attempts = ?, last_error = ?, processed = 1, processed_at = NOW() WHERE id = ?",
+            [attempts, `failed:${errMsg}`, row.id]
+          );
+          console.warn(
+            "Outbox",
+            row.id,
+            "marked processed after too many attempts"
+          );
+        } else {
+          await conn.query(
+            "UPDATE outbox SET attempts = ?, last_error = ? WHERE id = ?",
+            [attempts, errMsg, row.id]
+          );
+        }
+      }
+    }
+
+    await conn.commit();
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (e) {}
+    console.error("Outbox worker tx error", err);
+  } finally {
+    conn.release();
+  }
+}
+
+(async function loop() {
+  while (true) {
+    await processBatch();
+    await setTimeout(2000);
+  }
+})();

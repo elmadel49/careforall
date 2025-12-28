@@ -1,0 +1,101 @@
+const express = require('express');
+const bodyParser = require('body-parser');
+const { v4: uuidv4 } = require('uuid');
+const { createPoolFromEnv } = require('../common/db');
+
+const pool = createPoolFromEnv();
+const app = express();
+app.use(bodyParser.json());
+
+async function withTransaction(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const res = await fn(conn);
+    await conn.commit();
+    return res;
+  } catch(e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+app.get('/health', (_req, res) => res.json({ ok: true }));
+
+app.post('/api/pledges', async (req, res) => {
+  const { campaign_id, donor, amount } = req.body;
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+  if (!campaign_id || !amount) return res.status(400).json({ error: 'invalid' });
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+  const id = uuidv4();
+  try {
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+    await withTransaction(async (conn) => {
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+      await conn.execute('INSERT INTO pledges (id, campaign_id, donor_email, amount, status) VALUES (?, ?, ?, ?, ?)', [id, campaign_id, donor?.email || null, amount, 'PENDING']);
+      const payload = JSON.stringify({ pledge_id: id, campaign_id, donor, amount });
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+      await conn.execute('INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload) VALUES (?, ?, ?, ?, ?)', [uuidv4(), 'pledge', id, 'pledge.created', payload]);
+    });
+    return res.status(201).json({ id, campaign_id, amount });
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+  } catch (err) {
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+    console.error('pledge error', err);
+    return res.status(500).json({ error: 'internal' });
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+  }
+});
+
+app.get('/api/pledges/:id', async (req, res) => {
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+  const [rows] = await pool.query('SELECT * FROM pledges WHERE id = ?', [req.params.id]);
+  if (!rows[0]) return res.status(404).json({ error: 'not_found' });
+  // ensure idempotency-key present: use client header or generate auto-key
+  try {
+    const _idempotency_key = req.headers["idempotency-key"] || req.headers["Idempotency-Key"] || req.headers["Idempotency_key"] || ("auto-" + Date.now());
+    req._idempotency_key = _idempotency_key;
+  } catch(e) { req._idempotency_key = ("auto-" + Date.now()); }
+  return res.json(rows[0]);
+});
+
+const PORT = process.env.PORT || 4001;
+app.listen(PORT, () => console.log('pledge service listening', PORT));

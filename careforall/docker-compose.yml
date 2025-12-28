@@ -1,0 +1,74 @@
+services:
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: careforall
+      MYSQL_USER: app
+      MYSQL_PASSWORD: password
+    volumes:
+      - db-data:/var/lib/mysql
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysql", "-u", "root", "-ppassword", "-e", "SELECT 1"]
+      interval: 5s
+      retries: 12
+
+  gateway:
+    build: ./services/gateway
+    ports:
+      - "8080:8080"
+    depends_on:
+      - campaign
+      - pledge
+      - payment
+      - totals
+  campaign:
+    build: ./services/campaign
+    environment:
+      DB_HOST: db
+      DB_USER: app
+      DB_PASSWORD: password
+      DB_NAME: careforall
+    depends_on:
+      - db
+  pledge:
+    build: ./services/pledge
+    environment:
+      DB_HOST: db
+      DB_USER: app
+      DB_PASSWORD: password
+      DB_NAME: careforall
+    depends_on:
+      - db
+  payment:
+    build: ./services/payment
+    environment:
+      DB_HOST: db
+      DB_USER: app
+      DB_PASSWORD: password
+      DB_NAME: careforall
+    depends_on:
+      - db
+  totals:
+    build: ./services/totals
+    environment:
+      DB_HOST: db
+      DB_USER: app
+      DB_PASSWORD: password
+      DB_NAME: careforall
+    depends_on:
+      - db
+  outbox-worker:
+    build: ./workers/outbox
+    environment:
+      DB_HOST: db
+      DB_USER: app
+      DB_PASSWORD: password
+      DB_NAME: careforall
+      TOTALS_URL: http://totals:4003
+    depends_on:
+      - db
+      - totals
+volumes:
+  db-data:

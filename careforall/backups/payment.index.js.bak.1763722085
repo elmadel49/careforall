@@ -1,0 +1,66 @@
+const express = require('express');
+const bodyParser = require('body-parser');
+const { v4: uuidv4 } = require('uuid');
+const { createPoolFromEnv } = require('../common/db');
+
+const pool = createPoolFromEnv();
+const app = express();
+app.use(bodyParser.json());
+
+const statusOrder = { 'PENDING':0, 'AUTHORIZED':1, 'CAPTURED':2, 'REFUNDED':3, 'FAILED':4 };
+
+async function withTransaction(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const res = await fn(conn);
+    await conn.commit();
+    return res;
+  } catch(e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+app.get('/health', (_req, res) => res.json({ ok: true }));
+
+app.post('/api/payments/webhook', async (req, res) => {
+  const { pledge_id, provider_id, provider_event_id, status, amount } = req.body;
+  if (!pledge_id || !provider_id || !provider_event_id || !status) return res.status(400).json({ error: 'invalid' });
+
+  try {
+    await withTransaction(async (conn) => {
+      // try to insert payment (duplicate provider_event will fail but we continue)
+      try {
+        await conn.execute('INSERT INTO payments (id, pledge_id, provider_id, provider_event_id, status, amount) VALUES (?, ?, ?, ?, ?, ?)', [uuidv4(), pledge_id, provider_id, provider_event_id, status, amount]);
+      } catch (e) {
+        // duplicate provider event -> ignore creation error
+      }
+
+      // lock pledge row
+      const [rows] = await conn.execute('SELECT status FROM pledges WHERE id = ? FOR UPDATE', [pledge_id]);
+      if (!rows[0]) throw new Error('pledge_not_found');
+      const current = rows[0].status || 'PENDING';
+
+      if ((statusOrder[status] || 0) < (statusOrder[current] || 0)) {
+        // ignore backward state
+        return res.json({ ok: true, ignored: true, status, current });
+      }
+
+      await conn.execute('UPDATE pledges SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [status, pledge_id]);
+
+      const payload = JSON.stringify({ pledge_id, status, amount, provider_id, provider_event_id });
+      await conn.execute('INSERT INTO outbox (id, aggregate_type, aggregate_id, event_type, payload) VALUES (?, ?, ?, ?, ?)', [uuidv4(), 'payment', pledge_id, `payment.${status.toLowerCase()}`, payload]);
+
+      return res.json({ ok: true, pledge_id, status });
+    });
+  } catch (err) {
+    console.error('webhook err', err.message || err);
+    return res.status(500).json({ error: 'internal' });
+  }
+});
+
+const PORT = process.env.PORT || 4002;
+app.listen(PORT, () => console.log('payment service listening', PORT));

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CareForAll — Demo</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+  <div class="max-w-6xl mx-auto p-6">
+    <header class="flex items-center justify-between mb-6">
+      <div>
+        <h1 class="text-3xl font-bold">CareForAll — Demo</h1>
+        <p class="text-sm text-slate-400">Microservice demo — use API buttons below to test idempotency, outbox, and totals.</p>
+      </div>
+      <div class="text-sm text-slate-400">
+        Gateway: <span id="gatewayUrl" class="font-mono">/</span>
+      </div>
+    </header>
+
+    <main class="grid grid-cols-3 gap-6">
+      <!-- Create pledge card -->
+      <section class="col-span-1 bg-slate-800 p-4 rounded-lg shadow">
+        <h2 class="font-semibold mb-3">Create Pledge</h2>
+        <label class="text-xs text-slate-400">Campaign ID</label>
+        <input id="campaignId" type="text" value="camp1" class="w-full border border-slate-700 rounded p-2 mb-2 bg-slate-900" />
+        <label class="text-xs text-slate-400">Donor Email</label>
+        <input id="donorEmail" type="email" value="donor@example.com" class="w-full border border-slate-700 rounded p-2 mb-2 bg-slate-900" />
+        <label class="text-xs text-slate-400">Amount</label>
+        <input id="amount" type="number" value="500" class="w-full border border-slate-700 rounded p-2 mb-3 bg-slate-900" />
+        <div class="flex gap-2">
+          <button id="createPledgeBtn" class="flex-1 bg-blue-600 hover:bg-blue-700 p-2 rounded">Create</button>
+          <button id="createPledgeIdemBtn" class="flex-1 bg-indigo-600 hover:bg-indigo-700 p-2 rounded">Create (Idem)</button>
+        </div>
+        <pre id="pledgeResult" class="mt-3 text-sm text-slate-200 bg-slate-900 p-3 rounded h-28 overflow-auto"></pre>
+      </section>
+
+      <!-- Totals / Campaign -->
+      <section class="col-span-1 bg-slate-800 p-4 rounded-lg shadow">
+        <h2 class="font-semibold mb-3">Campaign Totals</h2>
+        <label class="text-xs text-slate-400">Campaign ID</label>
+        <input id="totalsCampaignId" type="text" value="camp1" class="w-full border border-slate-700 rounded p-2 mb-3 bg-slate-900" />
+        <button id="refreshTotalsBtn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-slate-900 p-2 rounded mb-3">Refresh Totals</button>
+        <div class="p-3 bg-slate-900 rounded">
+          <div class="text-xs text-slate-400">Total Amount</div>
+          <div id="totalAmount" class="text-2xl font-bold">—</div>
+          <div class="text-xs text-slate-400 mt-2">Donations</div>
+          <div id="donationCount" class="text-lg">—</div>
+          <div class="text-xs text-slate-500 mt-3" id="totalsUpdated">Updated: —</div>
+        </div>
+
+        <div class="mt-4">
+          <button id="recomputeBtn" class="w-full bg-yellow-500 hover:bg-yellow-600 text-black p-2 rounded">Admin: Recompute (danger)</button>
+          <div class="text-xs text-rose-400 mt-2">Use recompute only for debug — heavy operation.</div>
+        </div>
+      </section>
+
+      <!-- Payments & Events -->
+      <section class="col-span-1 bg-slate-800 p-4 rounded-lg shadow">
+        <h2 class="font-semibold mb-3">Simulate Payment Webhook</h2>
+        <label class="text-xs text-slate-400">Pledge ID</label>
+        <input id="pledgeId" type="text" placeholder="paste pledge id here" class="w-full border border-slate-700 rounded p-2 mb-2 bg-slate-900" />
+        <label class="text-xs text-slate-400">Provider Event ID</label>
+        <input id="providerEvent" type="text" value="evt001" class="w-full border border-slate-700 rounded p-2 mb-2 bg-slate-900" />
+        <label class="text-xs text-slate-400">Status</label>
+        <select id="paymentStatus" class="w-full border border-slate-700 rounded p-2 mb-3 bg-slate-900">
+          <option value="AUTHORIZED">AUTHORIZED</option>
+          <option value="CAPTURED">CAPTURED</option>
+          <option value="REFUNDED">REFUNDED</option>
+        </select>
+        <label class="text-xs text-slate-400">Amount</label>
+        <input id="paymentAmount" type="number" value="500" class="w-full border border-slate-700 rounded p-2 mb-3 bg-slate-900" />
+        <button id="sendWebhookBtn" class="w-full bg-purple-600 hover:bg-purple-700 p-2 rounded">Send Webhook</button>
+
+        <pre id="webhookResult" class="mt-3 text-sm text-slate-200 bg-slate-900 p-3 rounded h-28 overflow-auto"></pre>
+      </section>
+
+      <!-- Activity / Trace Log (span across 3 columns) -->
+      <section class="col-span-3 bg-slate-800 p-4 rounded-lg shadow mt-2">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold">Activity & Tools</h2>
+          <div class="flex gap-2">
+            <button id="loadActivity" class="bg-slate-700 hover:bg-slate-600 text-white p-1 px-3 rounded">Load Activity</button>
+            <button id="openJaeger" class="bg-slate-700 hover:bg-slate-600 text-white p-1 px-3 rounded">Open Jaeger</button>
+            <button id="openGrafana" class="bg-slate-700 hover:bg-slate-600 text-white p-1 px-3 rounded">Open Grafana</button>
+          </div>
+        </div>
+        <div id="activityList" class="max-h-52 overflow-auto text-sm text-slate-200 bg-slate-900 p-3 rounded"></div>
+      </section>
+    </main>
+  </div>
+
+<script>
+  // API base detection: use the same origin (gateway) by default.
+  const API_BASE = `${location.protocol}//${location.hostname}:${location.port || 8080}`;
+  document.getElementById('gatewayUrl').innerText = API_BASE;
+
+  async function safeJson(res) {
+    try { return await res.json(); } catch(e) { return { rawStatus: res.status }; }
+  }
+
+  // Create pledge (non-idempotent)
+  document.getElementById('createPledgeBtn').onclick = async () => {
+    const campaign_id = document.getElementById('campaignId').value;
+    const donorEmail = document.getElementById('donorEmail').value;
+    const amount = Number(document.getElementById('amount').value);
+    const payload = { campaign_id, donor: { email: donorEmail }, amount };
+    const r = await fetch(`${API_BASE}/api/pledges`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    const data = await safeJson(r);
+    document.getElementById('pledgeResult').innerText = JSON.stringify(data, null, 2);
+  };
+
+  // Create pledge (idempotent)
+  document.getElementById('createPledgeIdemBtn').onclick = async () => {
+    const campaign_id = document.getElementById('campaignId').value;
+    const donorEmail = document.getElementById('donorEmail').value;
+    const amount = Number(document.getElementById('amount').value);
+    const key = 'idem-' + Math.random().toString(36).slice(2,10);
+    const payload = { campaign_id, donor: { email: donorEmail }, amount };
+    const r = await fetch(`${API_BASE}/api/pledges`, {
+      method: 'POST', headers: {'Content-Type':'application/json', 'Idempotency-Key': key}, body: JSON.stringify(payload)
+    });
+    const data = await safeJson(r);
+    document.getElementById('pledgeResult').innerText = 'Idempotency-Key: ' + key + '\\n' + JSON.stringify(data, null, 2);
+  };
+
+  // Refresh totals
+  document.getElementById('refreshTotalsBtn').onclick = async () => {
+    const id = document.getElementById('totalsCampaignId').value;
+    const r = await fetch(`${API_BASE}/api/campaigns/${encodeURIComponent(id)}/totals`);
+    const data = await safeJson(r);
+    document.getElementById('totalAmount').innerText = data.total_amount ?? data.totalRaised ?? 0;
+    document.getElementById('donationCount').innerText = data.donations_count ?? data.total_pledges ?? 0;
+    document.getElementById('totalsUpdated').innerText = 'Updated: ' + (data.last_updated ?? data.updated_at ?? '—');
+  };
+
+  // Admin recompute (danger)
+  document.getElementById('recomputeBtn').onclick = async () => {
+    const id = document.getElementById('totalsCampaignId').value;
+    if(!confirm('Recompute totals from raw pledges? This is heavy. Continue?')) return;
+    const r = await fetch(`${API_BASE}/admin/recompute?campaign_id=${encodeURIComponent(id)}`, { method: 'POST' });
+    const data = await safeJson(r);
+    alert('Recompute result: ' + JSON.stringify(data));
+  };
+
+  // Send webhook
+  document.getElementById('sendWebhookBtn').onclick = async () => {
+    const pledge_id = document.getElementById('pledgeId').value;
+    if(!pledge_id) { alert('Paste a pledge id first'); return; }
+    const provider_event_id = document.getElementById('providerEvent').value;
+    const status = document.getElementById('paymentStatus').value;
+    const amount = Number(document.getElementById('paymentAmount').value);
+    const key = 'hook-' + Math.random().toString(36).slice(2,10);
+    const payload = { pledge_id, provider_id: 'local-sim', provider_event_id, status, amount };
+
+    const r = await fetch(`${API_BASE}/api/payments/webhook`, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json', 'Idempotency-Key': key},
+      body: JSON.stringify(payload)
+    });
+    const data = await safeJson(r);
+    document.getElementById('webhookResult').innerText = 'Idempotency-Key: ' + key + '\\n' + JSON.stringify(data, null, 2);
+  };
+
+  // Load activity
+  document.getElementById('loadActivity').onclick = async () => {
+    const container = document.getElementById('activityList');
+    container.innerText = 'Loading...';
+    try {
+      const res = await fetch(`${API_BASE}/admin/activity`);
+      if (res.ok) {
+        const d = await res.json();
+        container.innerText = d.map(x => `[${x.ts}] ${x.msg}`).reverse().join('\\n') || 'No activity';
+      } else {
+        container.innerText = 'No activity endpoint found (optional).';
+      }
+    } catch (err) {
+      container.innerText = 'Failed to load activity: ' + err.message;
+    }
+  };
+
+  // Open Jaeger / Grafana
+  document.getElementById('openJaeger').onclick = ()=> window.open('http://localhost:16686', '_blank');
+  document.getElementById('openGrafana').onclick = ()=> window.open('http://localhost:3000', '_blank');
+</script>
+</body>
+</html>
